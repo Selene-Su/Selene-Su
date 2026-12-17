@@ -3,11 +3,35 @@
 from datetime import timedelta
 from math import dist
 from pathlib import Path
+import re
 from xml.etree import ElementTree
 
 from calendar_data import calendar
 
 ROOT = Path(__file__).resolve().parents[1]
+# The original scene is the dark master. Remap SVG colors only, never the
+# pixel art or the motion timeline. Both variants use a single calendar read.
+DAYLIGHT = {
+    # Paper, name, research line and dividers
+    "#0d1117": "none", "#0e1117": "#ffffff", "#292d36": "none",
+    "#f1f0f7": "#222236", "#b5b9c8": "#555c70", "#aa97c7": "#80669f",
+    "#262a33": "#e1e3eb", "#acb2c1": "#51596b", "#f0f0f7": "#202335",
+    "#949baa": "#636a7e", "#99a0ac": "#5e6577",
+    # The light and shadow sides of the seven moons
+    "#20232c": "#505672", "#454754": "#9699b4",
+    "#f9f9ff": "#f5f4fc", "#a1a7ba": "#b2b5ce",
+    "#100d1c": "#323453", "#393c58": "#575777",
+    # Calendar and matching legend, from empty to busiest
+    "#1a1e26": "#eff0f5", "#493568": "#d5c7ef", "#76539f": "#ac91d9",
+    "#9b73d0": "#8765bf", "#bd96f6": "#593795", "#b9c4db": "#6e6585",
+    # Keep the star cores bright against dark violet lines and rings
+    "#d4c0ff": "#6844a5", "#ae8cde": "#9d82c9", "#38264c": "#6d4aae",
+    "#e2d5ff": "#7953b5", "#dcbfff": "#a584e7", "#f5eaff": "#ffffff",
+    "#dac7ff": "#f1eaff", "#c089ff": "#a579e5", "#a461fe": "#7744be",
+    "#d6b5ff": "#b893f7", "#af73ff": "#885cca",
+    "#c8b4ff": "#8275b3", "#dccafc": "#9275c0",
+    "#bcabef": "#ac98d2", "#b998fb": "#c6b6e4", "#ad92fb": "#bda5e8",
+}
 MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 SPARK = "M0-1.15C.12-.24.18-.11 1 0 .18.11.12.24 0 1.15-.12.24-.18.11-1 0-.18-.11-.12-.24 0-1.15Z"
 
@@ -129,8 +153,15 @@ def render(days):
     return text
 
 
+def daylight(scene):
+    return re.sub(r"#[0-9a-f]{6}\b", lambda m: DAYLIGHT.get(m[0], m[0]), scene)
+
+
 if __name__ == "__main__":
-    result = render(calendar())
-    target = ROOT / "assets/selene.svg"
-    target.parent.mkdir(exist_ok=True)
-    target.write_bytes(result.encode("utf-8"))
+    dark = render(calendar())
+    light = daylight(dark)
+    ElementTree.fromstring(light)
+    target = ROOT / "assets"
+    target.mkdir(exist_ok=True)
+    (target / "selene.svg").write_bytes(dark.encode("utf-8"))
+    (target / "selene-light.svg").write_bytes(light.encode("utf-8"))

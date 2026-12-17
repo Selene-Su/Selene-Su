@@ -26,9 +26,9 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Fetch and validate daily contributions
         run: python3 -B src/render.py
-      - name: Publish only if the image changed
+      - name: Publish both themes when the calendar changes
         run: |
-          git add -- assets/selene.svg
+          git add -- assets/selene.svg assets/selene-light.svg
           if git diff --cached --quiet; then
             echo "Calendar already up to date"
             exit 0
