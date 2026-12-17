@@ -1,43 +1,37 @@
-"""Read the public GitHub contribution calendar. No personal token is needed."""
+"""Read GitHub's signed-out contribution grid. No login or repository queries."""
 
-from datetime import date, datetime, timezone
+import csv
+from datetime import date, datetime, timedelta, timezone
 from html.parser import HTMLParser
-import json
-import os
+from pathlib import Path
 import re
 from urllib.request import Request, urlopen
 
 OWNER = "Selene-Su"
-LEVELS = ("NONE", "FIRST_QUARTILE", "SECOND_QUARTILE", "THIRD_QUARTILE", "FOURTH_QUARTILE")
-QUERY = """
-query Calendar($owner: String!) {
-  user(login: $owner) {
-    contributionsCollection {
-      contributionCalendar {
-        totalContributions
-        weeks { contributionDays { date contributionCount contributionLevel } }
-      }
-    }
-  }
-}
-"""
+LOCAL = timezone(timedelta(hours=8))
+URL = f"https://github.com/users/{OWNER}/contributions"
 
 
-def request(url, data=None, headers=None):
-    extra = {"User-Agent": "Selene-Su/profile-calendar", "Accept-Language": "en-US"}
-    req = Request(url, data=data, headers={**extra, **(headers or {})})
+def request(url):
+    req = Request(url, headers={
+        "User-Agent": "Selene-Su/profile-calendar",
+        "Accept-Language": "en-US",
+        "Cache-Control": "no-cache",
+    })
     with urlopen(req, timeout=25) as response:
         return response.read().decode("utf-8")
 
 
-def validate(days, total):
+def validate(days, total, *, year=None):
     days = sorted(days)
     if not 365 <= len(days) <= 372:
         raise ValueError("Incomplete calendar")
     if any((b[0] - a[0]).days != 1 for a, b in zip(days, days[1:])):
         raise ValueError("Calendar dates are duplicated or missing")
-    today = datetime.now(timezone.utc).date()
-    if not -1 <= (today - days[-1][0]).days <= 1:
+    if year is not None:
+        if days[0][0] != date(year, 1, 1) or days[-1][0] != date(year, 12, 31):
+            raise ValueError("Unexpected annual calendar")
+    elif not 0 <= (datetime.now(LOCAL).date() - days[-1][0]).days <= 1:
         raise ValueError("Calendar is stale")
     if any(n < 0 or lv not in range(5) or bool(n) != bool(lv) for _, n, lv in days):
         raise ValueError("Invalid daily contribution count or intensity")
@@ -46,23 +40,8 @@ def validate(days, total):
     return days
 
 
-def graphql_calendar(token):
-    payload = json.dumps({"query": QUERY, "variables": {"owner": OWNER}}).encode()
-    result = json.loads(request("https://api.github.com/graphql", payload, {
-        "Authorization": f"Bearer {token}", "Content-Type": "application/json"
-    }))
-    if result.get("errors"):
-        raise ValueError("GitHub could not return a complete contribution calendar")
-    graph = result["data"]["user"]["contributionsCollection"]["contributionCalendar"]
-    days = [
-        (date.fromisoformat(d["date"]), d["contributionCount"], LEVELS.index(d["contributionLevel"]))
-        for week in graph["weeks"] for d in week["contributionDays"]
-    ]
-    return validate(days, graph["totalContributions"])
-
-
 class PublicCalendar(HTMLParser):
-    """GitHub's signed-out calendar is also available without a GraphQL token."""
+    """Keep only dates, numeric counts, and the native color levels."""
 
     def __init__(self):
         super().__init__()
@@ -96,23 +75,58 @@ class PublicCalendar(HTMLParser):
             else:
                 self.counts[self.current] = count
 
-    def days(self):
-        return validate([(dt, self.counts[key], level) for key, (dt, level) in self.cells.items()], self.total)
+    def days(self, year=None):
+        return validate([(dt, self.counts[key], level) for key, (dt, level) in self.cells.items()],
+                        self.total, year=year)
+
+
+def fetch(as_of=None):
+    grid = PublicCalendar()
+    query = f"?tab=overview&to={as_of}" if as_of else "?tab=overview"
+    grid.feed(request(URL + query))
+    grid.close()
+    return grid.days(as_of.year if as_of else None)
+
+
+def local_window(days, today):
+    # Before 08:00 in China the public rolling view ends at yesterday (UTC).
+    # The calendar-year view already includes today's real cell.
+    if days[-1][0] == today:
+        return days
+    if days[-1][0] != today - timedelta(days=1):
+        raise ValueError("No up-to-date rolling calendar")
+    annual = fetch(today)
+    day = next(item for item in annual if item[0] == today)
+    start = today - timedelta(days=52 * 7 + (today.weekday() + 1) % 7)
+    return [row for row in days if row[0] >= start] + [day]
+
+
+def align_dates(days):
+    # GitHub can group the same activity on adjacent dates in the owner and
+    # signed-out grids. Keep only pairs observed in both views at setup.
+    # New contributions are always taken from the live grid, not the reference.
+    by_day = {dt: (count, level) for dt, count, level in days}
+    with Path(__file__).with_name("date-alignment.csv").open(encoding="utf-8") as f:
+        for row in csv.DictReader(f):
+            a = date.fromisoformat(row["date"])
+            b = a + timedelta(days=1)
+            if a not in by_day or b not in by_day:
+                continue
+            public = int(row["visitor_a"]), int(row["visitor_b"])
+            profile = int(row["owner_a"]), int(row["owner_b"])
+            if sum(public) != sum(profile) or min(*public, *profile) < 1:
+                raise ValueError("Date alignment must preserve totals and active days")
+            (na, la), (nb, lb) = by_day[a], by_day[b]
+            # If GitHub revises or hides activity, do not restore old counts.
+            if na < public[0] or nb < public[1]:
+                continue
+            by_day[a] = (profile[0] + na - public[0], la)
+            by_day[b] = (profile[1] + nb - public[1], lb)
+    return validate([(dt, *values) for dt, values in by_day.items()], sum(n for _, n, _ in days))
 
 
 def calendar():
-    # Only use the repository's ephemeral GitHub Actions token, never a developer's login.
-    token = os.getenv("ACTIONS_CALENDAR_TOKEN")
-    if token and os.getenv("GITHUB_ACTIONS") == "true":
-        try:
-            data = graphql_calendar(token)
-            print("Calendar source: GitHub GraphQL")
-            return data
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            print(f"GraphQL unavailable ({type(exc).__name__}), trying the public calendar.")
-    parser = PublicCalendar()
-    parser.feed(request(f"https://github.com/users/{OWNER}/contributions"))
-    parser.close()
-    data = parser.days()
-    print("Calendar source: public github.com calendar")
-    return data
+    today = datetime.now(LOCAL).date()
+    days = local_window(fetch(), today)
+    print("Calendar source: GitHub's public contribution grid")
+    return align_dates(days)
