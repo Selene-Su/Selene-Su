@@ -1,12 +1,14 @@
 """Render the Selene profile as a self-contained animated SVG, using only Python's stdlib."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from math import dist
 from pathlib import Path
 import re
 from xml.etree import ElementTree
 
-from calendar_data import calendar
+from calendar_data import LOCAL, calendar
+from moon import moon_strip
+from motion import motion, pct
 
 ROOT = Path(__file__).resolve().parents[1]
 # The original scene is the dark master. Remap SVG colors only, never the
@@ -36,12 +38,8 @@ MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 SPARK = "M0-1.15C.12-.24.18-.11 1 0 .18.11.12.24 0 1.15-.12.24-.18.11-1 0-.18-.11-.12-.24 0-1.15Z"
 
 
-def pct(seconds):
-    return f"{100 * seconds / 16:.3f}%"
-
-
 def arrive(x):
-    # The cat pauses at each end, crossing the calendar in 6.8 seconds.
+    # Times are on the base lap. motion.pct accounts for both extra pauses.
     return max(.6, min(7.4, .6 + (x - 86) * 6.8 / 836))
 
 
@@ -90,7 +88,7 @@ def starlight(x, y, column, count, level, ring):
     )
 
 
-def render(days):
+def render(days, when):
     first, last = days[0][0], days[-1][0]
     sunday = first - timedelta(days=(first.weekday() + 1) % 7)
     final_week = (last - sunday).days // 7
@@ -141,7 +139,8 @@ def render(days):
         stars.append(starlight(*point, *info, point in rings))
 
     text = (ROOT / "src/scene.svg.in").read_text(encoding="utf-8")
-    fields = {"TOTAL": f"{total:,}", "DATES": f"{first} to {last}",
+    fields = {**motion(), "MOONS": moon_strip(when.astimezone(LOCAL)),
+              "TOTAL": f"{total:,}", "DATES": f"{first} to {last}",
               "DAYS": "\n".join(cells), "STARS": "\n".join(stars), "LIGHTS": "\n".join(css)}
     for key, value in fields.items():
         text = text.replace("{{" + key + "}}", value)
@@ -158,7 +157,7 @@ def daylight(scene):
 
 
 if __name__ == "__main__":
-    dark = render(calendar())
+    dark = render(calendar(), datetime.now(LOCAL))
     light = daylight(dark)
     ElementTree.fromstring(light)
     target = ROOT / "assets"
